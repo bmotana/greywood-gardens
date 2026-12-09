@@ -1,12 +1,39 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Leaf, Sun, Droplets, Sprout, BookOpen, Mail, Menu, X } from 'lucide-react';
 import './App.css';
+
+async function fetchJson(url, options) {
+  const response = await fetch(url, options);
+  if (!response.ok) throw new Error(`Request failed (${response.status})`);
+  if (!response.headers.get('content-type')?.includes('application/json')) {
+    throw new Error('The API returned a non-JSON response');
+  }
+  return response.json();
+}
+
+function getCategoryIcon(name) {
+  const normalized = name.toLowerCase();
+  if (normalized.includes('grow')) return <Sprout />;
+  if (normalized.includes('season')) return <Sun />;
+  if (normalized.includes('wildlife')) return <Leaf />;
+  if (normalized.includes('sustain')) return <Droplets />;
+  return <BookOpen />;
+}
 
 function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [scrolled, setScrolled] = useState(false);
   const [articles, setArticles] = useState([]);
   const [articlesError, setArticlesError] = useState(false);
+  const [articlesLoading, setArticlesLoading] = useState(true);
+  const [categories, setCategories] = useState([]);
+  const [categoriesError, setCategoriesError] = useState(false);
+  const [categoriesLoading, setCategoriesLoading] = useState(true);
+  const [selectedCategory, setSelectedCategory] = useState(null);
+  const [categoryArticles, setCategoryArticles] = useState([]);
+  const [categoryArticlesError, setCategoryArticlesError] = useState(false);
+  const [categoryArticlesLoading, setCategoryArticlesLoading] = useState(false);
+  const categoryRequest = useRef(null);
   const [articleDetail, setArticleDetail] = useState(null);
   const [articleDetailError, setArticleDetailError] = useState(false);
 
@@ -26,11 +53,10 @@ function App() {
 
     async function loadArticle() {
       try {
-        const response = await fetch(`/api/article/${encodeURIComponent(articleSlug)}`, {
+        const article = await fetchJson(`/api/article/${encodeURIComponent(articleSlug)}`, {
           signal: controller.signal,
         });
-        if (!response.ok) throw new Error('Unable to load article');
-        setArticleDetail(await response.json());
+        setArticleDetail(article);
       } catch (error) {
         if (error.name !== 'AbortError') setArticleDetailError(true);
       }
@@ -45,11 +71,11 @@ function App() {
 
     async function loadArticles() {
       try {
-        const response = await fetch('/api/featured-articles', { signal: controller.signal });
-        if (!response.ok) throw new Error('Unable to load articles');
-        setArticles(await response.json());
+        setArticles(await fetchJson('/api/featured-articles', { signal: controller.signal }));
       } catch (error) {
         if (error.name !== 'AbortError') setArticlesError(true);
+      } finally {
+        if (!controller.signal.aborted) setArticlesLoading(false);
       }
     }
 
@@ -57,14 +83,54 @@ function App() {
     return () => controller.abort();
   }, []);
 
+  useEffect(() => {
+    const controller = new AbortController();
 
+    async function loadCategories() {
+      try {
+        setCategories(await fetchJson('/api/categories', { signal: controller.signal }));
+      } catch (error) {
+        if (error.name !== 'AbortError') setCategoriesError(true);
+      } finally {
+        if (!controller.signal.aborted) setCategoriesLoading(false);
+      }
+    }
 
-  const categories = [
-    { name: "Growing Guides", icon: <Sprout />, count: 24 },
-    { name: "Seasonal Tips", icon: <Sun />, count: 16 },
-    { name: "Garden Design", icon: <Leaf />, count: 12 },
-    { name: "Plant Care", icon: <Droplets />, count: 28 }
-  ];
+    loadCategories();
+    return () => controller.abort();
+  }, []);
+
+  async function selectCategory(category) {
+    categoryRequest.current?.abort();
+    const controller = new AbortController();
+    categoryRequest.current = controller;
+    setSelectedCategory(category);
+    setCategoryArticlesLoading(true);
+    setCategoryArticlesError(false);
+    setCategoryArticles([]);
+    document.getElementById('articles')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+
+    try {
+      const query = new URLSearchParams({ category });
+      const results = await fetchJson(`/api/articles?${query}`, { signal: controller.signal });
+      if (!controller.signal.aborted) setCategoryArticles(results);
+    } catch (error) {
+      if (error.name !== 'AbortError') setCategoryArticlesError(true);
+    } finally {
+      if (!controller.signal.aborted) setCategoryArticlesLoading(false);
+    }
+  }
+
+  const visibleArticles = selectedCategory ? categoryArticles : articles;
+  const visibleArticlesError = selectedCategory ? categoryArticlesError : articlesError;
+  const visibleArticlesLoading = selectedCategory ? categoryArticlesLoading : articlesLoading;
+
+  function showFeaturedArticles() {
+    categoryRequest.current?.abort();
+    setSelectedCategory(null);
+    setCategoryArticlesError(false);
+    document.getElementById('articles')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
 
   if (articleSlug) {
     return (
@@ -159,12 +225,19 @@ function App() {
       <section className="articles" id="articles">
         <div className="container">
           <div className="section-header">
-            <h2 className="section-title">Featured Articles</h2>
-            <p className="section-subtitle">Latest guides and tips for your garden</p>
+            <h2 className="section-title">{selectedCategory || 'Featured Articles'}</h2>
+            <p className="section-subtitle">
+              {selectedCategory ? `Articles in ${selectedCategory}` : 'Latest guides and tips for your garden'}
+            </p>
+            {selectedCategory && (
+              <button className="article-filter-reset" onClick={showFeaturedArticles} type="button">
+                Show featured articles
+              </button>
+            )}
           </div>
 
           <div className="articles-grid">
-            {articles.map((article, index) => (
+            {visibleArticles.map((article, index) => (
               <article
                 key={article.id}
                 className="article-card"
@@ -185,8 +258,14 @@ function App() {
               </article>
             ))}
           </div>
-          {articlesError && (
-            <p className="section-subtitle">Articles are temporarily unavailable. Please try again shortly.</p>
+          {visibleArticlesLoading && <p className="section-subtitle" role="status">Loading articles…</p>}
+          {visibleArticlesError && (
+            <p className="section-subtitle" role="alert">
+              Articles could not be loaded. Please try again later.
+            </p>
+          )}
+          {!visibleArticlesLoading && !visibleArticlesError && visibleArticles.length === 0 && (
+            <p className="section-subtitle">There are no articles in this category yet.</p>
           )}
         </div>
       </section>
@@ -201,17 +280,27 @@ function App() {
 
           <div className="categories-grid">
             {categories.map((category, index) => (
-              <div
-                key={index}
+              <button
+                key={category.category}
+                type="button"
                 className="category-card"
+                aria-pressed={selectedCategory === category.category}
+                onClick={() => selectCategory(category.category)}
                 style={{ animationDelay: `${index * 0.1}s` }}
               >
-                <div className="category-icon">{category.icon}</div>
-                <h3 className="category-name">{category.name}</h3>
-                <p className="category-count">{category.count} articles</p>
-              </div>
+                <span className="category-icon">{getCategoryIcon(category.category)}</span>
+                <span className="category-name">{category.category}</span>
+                <span className="category-count">{category.count} {category.count === 1 ? 'article' : 'articles'}</span>
+              </button>
             ))}
           </div>
+          {categoriesLoading && <p className="section-subtitle" role="status">Loading categories…</p>}
+          {categoriesError && (
+            <p className="section-subtitle" role="alert">Categories could not be loaded right now.</p>
+          )}
+          {!categoriesLoading && !categoriesError && categories.length === 0 && (
+            <p className="section-subtitle">No categories are available yet.</p>
+          )}
         </div>
       </section>
 

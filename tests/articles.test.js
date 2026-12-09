@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { onRequest as redirectOldArticles } from '../functions/api/articles.js';
+import { onRequestGet as getArticles } from '../functions/api/articles.js';
 import { onRequestGet as getArticle } from '../functions/api/article/[slug].js';
+import { onRequestGet as getCategories } from '../functions/api/categories.js';
 import { onRequestGet as getFeaturedArticles } from '../functions/api/featured-articles.js';
 
 function createDatabase({ allResults = [], firstResult = null } = {}) {
@@ -127,9 +128,47 @@ test('GET article propagates database errors for the runtime to handle', async (
   );
 });
 
-test('old /api/articles route redirects to the public homepage', async () => {
-  const response = await redirectOldArticles();
+test('GET articles returns all published articles when no category is selected', async () => {
+  const articles = [{ id: 1, slug: 'composting-101', category: 'Sustainability' }];
+  const database = createDatabase({ allResults: articles });
+  const response = await getArticles({
+    env: { GARDEN_DB: database },
+    request: new Request('https://example.com/api/articles'),
+  });
 
-  assert.equal(response.status, 302);
-  assert.equal(response.headers.get('Location'), 'https://greywoodgardens.uk/');
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), articles);
+  assert.equal(response.headers.get('Cache-Control'), 'public, max-age=300');
+  assert.equal(database.calls.all, true);
+  assert.deepEqual(database.calls.bindings, []);
+  assert.doesNotMatch(database.calls.sql, /WHERE\s+category/);
+});
+
+test('GET articles safely filters by the requested category', async () => {
+  const articles = [{ id: 1, slug: 'composting-101', category: 'Sustainability' }];
+  const database = createDatabase({ allResults: articles });
+  const response = await getArticles({
+    env: { GARDEN_DB: database },
+    request: new Request('https://example.com/api/articles?category=Sustainability'),
+  });
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), articles);
+  assert.deepEqual(database.calls.bindings, ['Sustainability']);
+  assert.match(database.calls.sql, /WHERE\s+category\s*=\s*\?/);
+});
+
+test('GET categories returns database category names and live article counts', async () => {
+  const categories = [
+    { category: 'Sustainability', count: 1 },
+    { category: 'Wildlife', count: 1 },
+  ];
+  const database = createDatabase({ allResults: categories });
+  const response = await getCategories({ env: { GARDEN_DB: database } });
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), categories);
+  assert.equal(response.headers.get('Cache-Control'), 'public, max-age=300');
+  assert.match(database.calls.sql, /GROUP BY\s+category/);
+  assert.match(database.calls.sql, /COUNT\(\*\) AS count/);
 });
