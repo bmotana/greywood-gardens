@@ -7,6 +7,8 @@ function App() {
   const [scrolled, setScrolled] = useState(false);
   const [articles, setArticles] = useState([]);
   const [articlesError, setArticlesError] = useState(false);
+  const [articleDetail, setArticleDetail] = useState(null);
+  const [articleDetailError, setArticleDetailError] = useState(false);
 
   useEffect(() => {
     const handleScroll = () => {
@@ -16,12 +18,34 @@ function App() {
     return () => window.removeEventListener('scroll', handleScroll);
   }, []);
 
+  const articleSlug = window.location.pathname.match(/^\/articles\/([^/]+)\/?$/)?.[1];
+
+  useEffect(() => {
+    if (!articleSlug) return undefined;
+    const controller = new AbortController();
+
+    async function loadArticle() {
+      try {
+        const response = await fetch(`/api/article/${encodeURIComponent(articleSlug)}`, {
+          signal: controller.signal,
+        });
+        if (!response.ok) throw new Error('Unable to load article');
+        setArticleDetail(await response.json());
+      } catch (error) {
+        if (error.name !== 'AbortError') setArticleDetailError(true);
+      }
+    }
+
+    loadArticle();
+    return () => controller.abort();
+  }, [articleSlug]);
+
   useEffect(() => {
     const controller = new AbortController();
 
     async function loadArticles() {
       try {
-        const response = await fetch('/api/articles', { signal: controller.signal });
+        const response = await fetch('/api/featured-articles', { signal: controller.signal });
         if (!response.ok) throw new Error('Unable to load articles');
         setArticles(await response.json());
       } catch (error) {
@@ -41,6 +65,35 @@ function App() {
     { name: "Garden Design", icon: <Leaf />, count: 12 },
     { name: "Plant Care", icon: <Droplets />, count: 28 }
   ];
+
+  if (articleSlug) {
+    return (
+      <main className="container" style={{ maxWidth: 800, margin: '0 auto', padding: '4rem 1.5rem' }}>
+        <a href="/">← Back to Greywood Gardens</a>
+        {articleDetail ? (
+          <article>
+            <p>{articleDetail.category} · {articleDetail.readTime}</p>
+            <h1>{articleDetail.title}</h1>
+            <p>{articleDetail.excerpt}</p>
+            {articleDetail.content.split('\\n\\n').map((section, index) => {
+              const [firstLine, ...rest] = section.split('\\n');
+              const isHeading = firstLine.startsWith('## ');
+              return (
+                <section key={index}>
+                  {isHeading && <h2>{firstLine.slice(3)}</h2>}
+                  {rest.length > 0 || !isHeading
+                    ? <p>{(isHeading ? rest : [firstLine, ...rest]).join(' ')}</p>
+                    : null}
+                </section>
+              );
+            })}
+          </article>
+        ) : (
+          <p>{articleDetailError ? 'This article could not be found or is unavailable right now.' : 'Loading article…'}</p>
+        )}
+      </main>
+    );
+  }
 
   return (
     <div className="app">
@@ -125,8 +178,8 @@ function App() {
                   </div>
                   <h3 className="article-title">{article.title}</h3>
                   <p className="article-excerpt">{article.excerpt}</p>
-                  <a href="#contact" className="article-link">
-                    Ask about this topic
+                  <a href={`/articles/${article.slug}`} className="article-link">
+                    Read article
                   </a>
                 </div>
               </article>

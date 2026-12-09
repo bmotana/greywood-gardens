@@ -1,24 +1,34 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { onRequestGet } from '../functions/api/articles.js';
+import { onRequest as redirectOldArticles } from '../functions/api/articles.js';
+import { onRequestGet as getArticle } from '../functions/api/article/[slug].js';
+import { onRequestGet as getFeaturedArticles } from '../functions/api/featured-articles.js';
 
-function createDatabase(results) {
-  const calls = { sql: null, all: false };
+function createDatabase({ allResults = [], firstResult = null } = {}) {
+  const calls = { sql: null, bindings: [], all: false, first: false };
   return {
     calls,
     prepare(sql) {
       calls.sql = sql;
       return {
+        bind(...values) {
+          calls.bindings = values;
+          return this;
+        },
         async all() {
           calls.all = true;
-          return { results };
+          return { results: allResults };
+        },
+        async first() {
+          calls.first = true;
+          return firstResult;
         },
       };
     },
   };
 }
 
-test('GET articles returns featured articles with the public cache header', async () => {
+test('GET featured articles returns featured rows with a public cache header', async () => {
   const articles = [
     {
       id: 1,
@@ -31,9 +41,9 @@ test('GET articles returns featured articles with the public cache header', asyn
       publishedAt: '2026-03-01',
     },
   ];
-  const database = createDatabase(articles);
+  const database = createDatabase({ allResults: articles });
 
-  const response = await onRequestGet({ env: { GARDEN_DB: database } });
+  const response = await getFeaturedArticles({ env: { GARDEN_DB: database } });
 
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), articles);
@@ -46,14 +56,14 @@ test('GET articles returns featured articles with the public cache header', asyn
   assert.match(database.calls.sql, /published_at AS publishedAt/);
 });
 
-test('GET articles returns an empty JSON array when no articles are featured', async () => {
-  const response = await onRequestGet({ env: { GARDEN_DB: createDatabase([]) } });
+test('GET featured articles returns an empty JSON array when no articles are featured', async () => {
+  const response = await getFeaturedArticles({ env: { GARDEN_DB: createDatabase() } });
 
   assert.deepEqual(await response.json(), []);
   assert.match(response.headers.get('Content-Type'), /application\/json/);
 });
 
-test('GET articles propagates database errors for the runtime to handle', async () => {
+test('GET featured articles propagates database errors for the runtime to handle', async () => {
   const failure = new Error('database unavailable');
   const database = {
     prepare() {
@@ -62,7 +72,64 @@ test('GET articles propagates database errors for the runtime to handle', async 
   };
 
   await assert.rejects(
-    onRequestGet({ env: { GARDEN_DB: database } }),
+    getFeaturedArticles({ env: { GARDEN_DB: database } }),
     (error) => error === failure,
   );
+});
+
+test('GET article returns full article content for the requested slug', async () => {
+  const article = {
+    slug: 'spring-planting',
+    title: 'Spring planting',
+    excerpt: 'A guide to spring planting.',
+    category: 'Seasonal',
+    readTime: '8 min read',
+    publishedAt: '2026-03-01',
+    content: 'Article body',
+  };
+  const database = createDatabase({ firstResult: article });
+
+  const response = await getArticle({
+    env: { GARDEN_DB: database },
+    params: { slug: 'spring-planting' },
+  });
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), article);
+  assert.equal(response.headers.get('Cache-Control'), 'public, max-age=300');
+  assert.equal(database.calls.first, true);
+  assert.deepEqual(database.calls.bindings, ['spring-planting']);
+  assert.match(database.calls.sql, /WHERE\s+slug\s*=\s*\?/);
+  assert.match(database.calls.sql, /content/);
+});
+
+test('GET article returns 404 when the slug does not exist', async () => {
+  const response = await getArticle({
+    env: { GARDEN_DB: createDatabase() },
+    params: { slug: 'missing-article' },
+  });
+
+  assert.equal(response.status, 404);
+  assert.deepEqual(await response.json(), { error: 'Article not found' });
+});
+
+test('GET article propagates database errors for the runtime to handle', async () => {
+  const failure = new Error('database unavailable');
+  const database = {
+    prepare() {
+      return { bind() { return this; }, first: async () => { throw failure; } };
+    },
+  };
+
+  await assert.rejects(
+    getArticle({ env: { GARDEN_DB: database }, params: { slug: 'spring-planting' } }),
+    (error) => error === failure,
+  );
+});
+
+test('old /api/articles route redirects to the public homepage', async () => {
+  const response = await redirectOldArticles();
+
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get('Location'), 'https://greywoodgardens.uk/');
 });
